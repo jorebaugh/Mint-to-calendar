@@ -160,6 +160,9 @@
     padding:2px 7px;border-radius:6px;text-transform:uppercase;white-space:nowrap}
   .tag.sup{background:var(--amber-soft);color:var(--amber)}
   .tag.hassup{background:var(--teal-soft);color:var(--teal-dk)}
+  .tag.rolled{background:#FFF3CD;color:#8A5A00}
+  .strip.rolled{box-shadow:inset 3px 0 0 #E6C34A}
+  .rollnote{background:var(--teal-soft);border:1px solid #CDBBF2;color:var(--teal-dk);border-radius:10px;padding:10px 13px;margin-bottom:12px;font-size:13px;line-height:1.5}
   .strip input.sim{
     font-family:'JetBrains Mono',monospace;font-size:16px;font-weight:600;color:var(--teal-dk);
     background:var(--teal-soft);border:1px solid transparent;border-radius:6px;padding:3px 8px;
@@ -380,6 +383,7 @@
       <button class="vt" id="vtFull">Whole schedule</button>
     </div>
     <div class="removedbox" id="removedBox" style="display:none"></div>
+    <div class="rollnote" id="rollNote" style="display:none"></div>
     <div class="bar">
       <div class="grp">
         <span>Times in</span>
@@ -395,6 +399,7 @@
       <label class="tog"><input type="checkbox" id="incReserve" checked> Reserve (RSV / RB / RA)</label>
       <label class="tog"><input type="checkbox" id="incOff"> Off &amp; block days (XDAY / BLK)</label>
       <label class="tog"><input type="checkbox" id="incAvail"> Available days (AVAIL)</label>
+      <label class="tog" title="When a sim debrief runs a few minutes past midnight, end the calendar event at 23:59 the night before so it doesn't show on two days."><input type="checkbox" id="incClip"> Overnight sessions end at 23:59 the night before</label>
       <span class="count" id="count"></span>
     </div>
 
@@ -471,8 +476,11 @@
 
 <script>
 const $ = s => document.querySelector(s);
-const BUILD="2026.06.30-24";
-const WHATSNEW="New: when you paste a \u201cchanges\u201d email, you can import just the added or changed sessions instead of re\u2011adding your whole month \u2014 tap \u201cOnly what changed.\u201d Events now use stable IDs, so re\u2011importing updates them in place instead of stacking duplicates, and removed sessions are listed so you can delete them by hand. The paste box also moved up to the top.";  // bumped each release so the app can flag updates
+const BUILD="2026.06.30-27";
+var _MTC_PRIOR_USER=false; try{ _MTC_PRIOR_USER = !!localStorage.getItem('mtc_build') || localStorage.getItem('mtc_overnight')!=null; }catch(_){}
+var _WIN_BASELINE=null; try{ _WIN_BASELINE = localStorage.getItem('mtc_win_end'); }catch(_){}  // frozen at load; detection compares to this, never to a value written this session
+var ROLLED_FIRSTTIME=false, ROLLED_COUNT=0;
+const WHATSNEW="New: when a \u201cchanges\u201d email rolls a session you were already assigned into the 5\u2011week window, it now comes along in \u201cOnly what changed,\u201d marked \u201cnew to window,\u201d so a rolled\u2011in training event can\u2019t be missed. Overnight sim debriefs that run just past midnight can end at 23:59 the night before (a setting). Stable IDs still keep re\u2011imports from stacking duplicates.";  // bumped each release so the app can flag updates
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const WD = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
@@ -573,6 +581,7 @@ function parseSchedule(input){
   }
   flush();
   events.forEach(e=>{ e.include=e.category==='training'; e.students=extractStudents(e.desc||''); e.hasSupport=hasSupportPilot(e.desc); e.note=''; });
+  applyOvernightClip(events);
   events.sort((a,b)=>stamp(a.startDate,a.start).localeCompare(stamp(b.startDate,b.start)));
   return events;
 }
@@ -600,6 +609,7 @@ function parseChanges(text){
   }
   flush();
   events.forEach(e=>{ e.include=true; e.students=extractStudents(e.desc||''); e.hasSupport=hasSupportPilot(e.desc); e.note=''; });
+  applyOvernightClip(events);
   events.sort((a,b)=>stamp(a.startDate,a.start).localeCompare(stamp(b.startDate,b.start)));
   return events;
 }
@@ -620,6 +630,29 @@ function groupItems(items){
   flush();
   return events;
 }
+/* ---- overnight clip: schoolhouse (training) events whose DEBRIEF spills <=60 min past midnight
+   get their calendar end pulled back to 23:59 on the start day. Real end preserved on e.realEnd/realEndDate
+   for the notes. A session genuinely running past 01:00 keeps its real end. ---- */
+const CLIP_LIMIT_MIN = 60;
+function _mins(t){ const p=String(t).split(':'); return (+p[0])*60+(+p[1]); }
+function applyOvernightClip(events){
+  const on = clipOvernightOn();
+  for(const e of events){
+    const crosses = e.endDate && (e.endDate.mm!==e.startDate.mm || e.endDate.dd!==e.startDate.dd || e.endDate.yyyy!==e.startDate.yyyy);
+    if(e.category==='training' && crosses && _mins(e.end) <= CLIP_LIMIT_MIN){
+      // remember the real end so notes can show it
+      e.realEnd = e.end; e.realEndDate = e.endDate;
+      if(on){ e.endDate = e.startDate; e.end = '23:59'; e.clipped = true; }
+    }
+  }
+  return events;
+}
+function clipOvernightOn(){
+  try{ const v=localStorage.getItem('mtc_overnight'); if(v==='keep') return false; if(v==='clip') return true; }catch(_){}
+  // unset: brand-new devices default to CLIP; devices that used the app before this feature keep real end.
+  // _MTC_PRIOR_USER is captured once at load, BEFORE mtc_build is (re)written, so it is a true first-run flag.
+  return (typeof _MTC_PRIOR_USER!=='undefined') ? !_MTC_PRIOR_USER : true;
+}
 function parseChangeBlock(input){
   const text=normalize(Array.isArray(input)?input.join('\n'):input);
   const mk=text.search(/in the following please find your schedule/i);
@@ -638,6 +671,7 @@ function parseChangeBlock(input){
   }
   const events=groupItems(items);
   events.forEach(e=>{ e.include=true; e.students=extractStudents(e.desc||''); e.hasSupport=hasSupportPilot(e.desc); e.note=''; e.isChange=true; });
+  applyOvernightClip(events);
   events.sort((a,b)=>stamp(a.startDate,a.start).localeCompare(stamp(b.startDate,b.start)));
   const removedList=removed.map(r=>({label:sessionLabel(r.desc)||r.desc, md:(+r.startDate.mm)+'/'+(+r.startDate.dd), start:r.start, end:r.end}));
   return {events, removed:removedList};
@@ -661,7 +695,7 @@ function render(){
       ? `<span class="d">${wd(e.startDate)} ${MONTHS[+e.startDate.mm-1]} ${+e.startDate.dd}</span><br>${e.start}–${e.end}`
       : `<span class="d">${MONTHS[+e.startDate.mm-1]} ${+e.startDate.dd}</span> ${e.start}<br>→ <span class="d">${MONTHS[+e.endDate.mm-1]} ${+e.endDate.dd}</span> ${e.end}`;
     const row=document.createElement('div');
-    row.className='strip'+(e.include?'':' off');
+    row.className='strip'+(e.include?'':' off')+(e.rolledIn?' rolled':'');
     row.dataset.cat=e.category;
     row.innerHTML=`
       <div class="chk"><input type="checkbox" ${e.include?'checked':''} data-i="${idx}" class="inc"></div>
@@ -671,6 +705,7 @@ function render(){
           <input class="name" data-i="${idx}" value="${esc(e.name)}" spellcheck="false" size="${Math.max(4,e.name.length+2)}">
           ${e.role==='support'?'<span class="tag sup">Support</span>':''}
           ${e.hasSupport?'<span class="tag hassup">+ support pilot</span>':''}
+          ${e.rolledIn?'<span class="tag rolled">new to window</span>':''}
           <input class="sim" data-i="${idx}" value="${esc(e.sim)}" spellcheck="false" size="${Math.max(4,(e.sim||'').length+1)}">
         </div>
         ${e.students&&e.students.length?`<div class="students">\u{1F464} ${e.students.map(esc).join('  \u00b7  ')}</div>`:''}
@@ -704,6 +739,16 @@ function render(){
       rb.innerHTML='<b>Also removed from your schedule.</b> The app can\u2019t delete calendar entries, so remove these by hand: '+REMOVED.map(r=>esc(r.label)+' '+r.md+' ('+r.start+'\u2013'+r.end+')').join('; ')+'.';
       rb.style.display='';
     } else rb.style.display='none';
+  }
+  const rn=$('#rollNote');
+  if(rn){
+    if(VIEW==='changes' && ROLLED_FIRSTTIME){
+      rn.innerHTML='<b>First time on this device.</b> I can\u2019t yet tell which sessions newly rolled into your window \u2014 tap <b>Whole schedule</b> once so nothing\u2019s missed. From your next change email on, I\u2019ll flag rolled-in sessions automatically.';
+      rn.style.display='';
+    } else if(VIEW==='changes' && ROLLED_COUNT>0){
+      rn.innerHTML='<b>'+ROLLED_COUNT+' session'+(ROLLED_COUNT>1?'s':'')+' already on your schedule rolled into this window</b> and '+(ROLLED_COUNT>1?'are':'is')+' included below, marked <span class="tag rolled">new to window</span>. '+(ROLLED_COUNT>1?'They were':'It was')+' never on an \u201cAdded\u201d line.';
+      rn.style.display='';
+    } else rn.style.display='none';
   }
 }
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
@@ -742,6 +787,7 @@ function eventNotes(e){
   if(e.category==='training') lines.push(e.role==='support'?'Your role: Support pilot':'Your role: Instructor');
   if(e.hasSupport) lines.push('You have a support pilot on this session');
   if(e.students && e.students.length) lines.push('Student'+(e.students.length>1?'s':'')+': '+e.students.join(', '));
+  if(e.clipped && e.realEnd) lines.push('Debrief runs to '+e.realEnd+' ('+wd(e.realEndDate)+' '+(+e.realEndDate.mm)+'/'+(+e.realEndDate.dd)+')');
   if(e.note && e.note.trim()) lines.push(e.note.trim());
   return lines.join('\n');
 }
@@ -829,6 +875,30 @@ function loadEvents(events){
   try{ $('#panel').scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){}
 }
 
+function _dayKey(d){ return String(d.yyyy)+String(d.mm)+String(d.dd); }
+function windowEndKey(text){
+  const m=normalize(String(text)).match(/period\s+\d{2}\.\d{2}\.\d{4}\s*-\s*(\d{2})\.(\d{2})\.(\d{4})/i);
+  return m ? (m[3]+m[1]+m[2]) : null;
+}
+/* Sessions that rolled into the 5-week window since the last email. Needs a prior baseline
+   (previous window end), frozen at page load so re-parsing the same email is idempotent.
+   Training only. Deduped by UID against the Added/Changed set. Clones are pushed so the
+   Whole-schedule view (FULL_EVENTS) is left untouched. */
+function applyRolledIn(rawText){
+  ROLLED_FIRSTTIME=false; ROLLED_COUNT=0;
+  const newEnd=windowEndKey(rawText);
+  const prevEnd=_WIN_BASELINE;
+  if(prevEnd && newEnd && newEnd>prevEnd){
+    const have={}; CHANGE_EVENTS.forEach(e=>{ have[uidFor(e)]=1; });
+    const rolled=FULL_EVENTS.filter(e=> e.category==='training' && _dayKey(e.startDate)>prevEnd && !have[uidFor(e)]);
+    rolled.forEach(e=>{ const c=Object.assign({},e); c.rolledIn=true; c.include=true; CHANGE_EVENTS.push(c); });
+    ROLLED_COUNT=rolled.length;
+    CHANGE_EVENTS.sort((a,b)=>stamp(a.startDate,a.start).localeCompare(stamp(b.startDate,b.start)));
+  } else if(!prevEnd){
+    ROLLED_FIRSTTIME=true;  // no baseline on this device — can't tell what's new
+  }
+  try{ const cur=localStorage.getItem('mtc_win_end'); if(newEnd && (!cur || newEnd>cur)) localStorage.setItem('mtc_win_end', newEnd); }catch(_){}
+}
 function parsePasted(){
   const txt=$('#pasteArea').value;
   if(!txt.trim()){ showNote("Paste your schedule email into the box first.","err"); return; }
@@ -837,7 +907,7 @@ function parsePasted(){
   const cb = parseChangeBlock(txt);
   CHANGE_EVENTS = cb.events; REMOVED = cb.removed;
   const combined = hasMarker && CHANGE_EVENTS.length>0;
-  if(combined) enrichChanges();
+  if(combined){ enrichChanges(); applyRolledIn(txt); } else { ROLLED_FIRSTTIME=false; ROLLED_COUNT=0; }
   VIEW = combined ? 'changes' : 'full';
   showViewToggle(combined);
   loadEvents(VIEW==='changes' ? CHANGE_EVENTS : FULL_EVENTS);
@@ -884,6 +954,9 @@ $('#pasteClip').onclick=async()=>{
 $('#incReserve').onchange=()=>{applyToggles();render();};
 $('#incOff').onchange=()=>{applyToggles();render();};
 $('#incAvail').onchange=()=>{applyToggles();render();};
+(function(){ const c=$('#incClip'); if(c){ c.checked=clipOvernightOn();
+  c.onchange=()=>{ try{ localStorage.setItem('mtc_overnight', c.checked?'clip':'keep'); }catch(_){}
+    if($('#pasteArea') && $('#pasteArea').value.trim()) parsePasted(); }; } })();
 $('#tz').onchange=render;
 $('#addBtn').onclick=()=>{
   const d=$('#addDate').value;
@@ -911,6 +984,21 @@ const _ub=$('#updateBtn'); if(_ub) _ub.onclick=()=>location.replace(_bust());
 checkUpdate();
 const _vs=$('#verStamp'); if(_vs) _vs.textContent=BUILD;
 const _wn=$('#whatsnewBody'); if(_wn) _wn.textContent=WHATSNEW;
+/* Announce an update to returning users — fires even on a fresh load of a newer build */
+(function(){
+  let seen=null;
+  try{ seen=localStorage.getItem('mtc_build'); }catch(_){}
+  try{ localStorage.setItem('mtc_build',BUILD); }catch(_){}
+  if(seen && seen!==BUILD){
+    const ub=$('#updateBar');
+    if(ub){
+      const sp=ub.querySelector('span'); if(sp) sp.innerHTML='<b>Updated to the latest.</b> Tap \u201cWhat\u2019s new\u201d below to see what changed.';
+      const b=$('#updateBtn'); if(b){ b.textContent='Got it'; b.onclick=()=>ub.classList.remove('show'); }
+      ub.classList.add('show');
+    }
+    const wnb=$('#whatsnewBody'); const det=wnb && wnb.closest ? wnb.closest('details') : null; if(det) det.open=true;
+  }
+})();
 const _purl=location.origin+location.pathname;
 const _pu=$('#pageUrl'); if(_pu) _pu.textContent=_purl;
 const _cl=$('#copyLink');
